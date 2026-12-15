@@ -1,4 +1,5 @@
 #include "perspective.hpp"
+#include "board_analyse.hpp"
 #include <opencv4/opencv2/opencv.hpp>
 
 
@@ -34,13 +35,24 @@ int main() {
 
     cv::imwrite("original.jpg", img);
 
-    cv::Mat warped = a4_perspective_transform(img);
-
+    cv::Mat warped = a4_perspective_transform(img,"green").warped;
     if (warped.empty()) {
         cout << "透视变换失败" << endl;
         return -1;
     }
 
+    cv::imwrite("a4_warped.jpg", warped);
+    PerspectiveResult inside_stuct = a4_perspective_transform(warped, "black",chessboard_width,chessboard_height);
+    cv::Mat inside = inside_stuct.warped;
+
+    if (inside.empty()) {
+        cerr << "未检测到黑色矩形" << endl;
+        return -1;
+    }
+    anlnayse(inside);
+    cv::imwrite("inside.png", inside);
+
     cv::imshow("Warped A4", warped);
+    cv::imshow("chesssboard", inside);
     cv::waitKey(0);
 }
