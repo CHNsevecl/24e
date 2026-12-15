@@ -13,11 +13,12 @@
 inline std::unordered_map<std::string, int> color_dict{
     {"black",0},
     {"green",1},
+    {"blue",2},
 };
 
 struct PerspectiveResult {
     cv::Mat warped;
-    std::vector<cv::Point2f> srcPts;
+    std::vector<cv::Point> srcPts;
 };
 
 std::vector<cv::Point2f> orderPoints(std::vector<cv::Point2f> pts);

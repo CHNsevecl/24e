@@ -11,6 +11,7 @@ struct chess_point{
 };
 
 void anlnayse(cv::Mat img);
-chess_point find_chess(cv::Mat img);
+chess_point find_chess(cv::Mat img, std::vector<cv::Point> board_point);
+void chess_process(const cv::Mat& img, cv::Rect& roi, chess_point& result, std::string color);
 
 #endif

@@ -22,28 +22,6 @@ vector<Point2f> orderPoints(vector<Point2f> pts) {
     return pts;
 }
 
-// 棋盘两侧的白棋和黑棋用于确定棋盘的上、下方向。
-static int boardOrientationScore(const Mat& img, const vector<Point2f>& corners) {
-    constexpr int side = 96;
-    constexpr int margin = 48;
-    const vector<Point2f> dst{
-        {0, margin}, {side, margin}, {side, margin + side}, {0, margin + side}
-    };
-    Mat sample, hsv, white, black;
-    warpPerspective(img, sample, getPerspectiveTransform(corners, dst),
-                    Size(side, side + 2 * margin), INTER_LINEAR,
-                    BORDER_CONSTANT, Scalar(0, 255, 0));
-    cvtColor(sample, hsv, COLOR_BGR2HSV);
-    inRange(hsv, Scalar(0, 0, 150), Scalar(179, 65, 255), white);
-    inRange(hsv, Scalar(0, 0, 0), Scalar(179, 255, 110), black);
-
-    // 跳过棋盘边线，防止它被当成盘外黑棋。
-    const Rect top(0, 0, side, margin - 5);
-    const Rect bottom(0, margin + side + 5, side, margin - 5);
-    return countNonZero(white(top)) + countNonZero(black(bottom))
-         - countNonZero(white(bottom)) - countNonZero(black(top));
-}
-
 PerspectiveResult a4_perspective_transform(const Mat& img, std::string color, int papers_width, int papers_height) {
     Mat hsv, edged;
     cvtColor(img, hsv, COLOR_BGR2HSV);
@@ -58,11 +36,15 @@ PerspectiveResult a4_perspective_transform(const Mat& img, std::string color, in
         switch(color_index){
             case 0:
                 lower = cv::Scalar(0, 0, 0);
-                upper = cv::Scalar(179, 255, 160);
+                upper = cv::Scalar(179, 255, 180);
                 break;
             case 1:
                 lower = cv::Scalar(35, 60, 50);
                 upper = cv::Scalar(85, 255, 255);
+                break;
+            case 2:
+                lower = cv::Scalar(90, 70, 50);
+                upper = cv::Scalar(135, 255, 255);
                 break;
             default:
                 std::cout << "颜色不支持" << std::endl;
@@ -83,6 +65,7 @@ PerspectiveResult a4_perspective_transform(const Mat& img, std::string color, in
 
     // 3. 筛选面积最大的四边形
     vector<Point2f> srcPts;
+    vector<Point> srcPts_return;
     double maxArea = 0;
 
     for (auto& c : contours) {
@@ -103,21 +86,18 @@ PerspectiveResult a4_perspective_transform(const Mat& img, std::string color, in
 
     if (srcPts.size() != 4) {
         cout << "未检测到四边形，请尝试手动选点或调整参数" << endl;
-        return {Mat(), srcPts};
+        return {Mat(), srcPts_return};
     }
 
     // 4. 排序角点
     srcPts = orderPoints(srcPts);
     if (color == "black" && papers_width == papers_height) {
-        auto candidate = srcPts;
-        int bestScore = boardOrientationScore(img, srcPts);
-        for (int turn = 1; turn < 4; ++turn) {
-            rotate(candidate.begin(), candidate.begin() + 1, candidate.end());
-            const int score = boardOrientationScore(img, candidate);
-            if (score > bestScore) {
-                bestScore = score;
-                srcPts = candidate;
-            }
+        // 约 45° 时，顶部和左侧角点的 x+y 接近。按纸面方向将顶部定为 1 号格。
+        const auto top = min_element(srcPts.begin(), srcPts.end(),
+            [](Point2f a, Point2f b) { return a.y < b.y; });
+        const double tolerance = 0.10 * norm(srcPts[1] - srcPts[0]);
+        if (top->x + top->y <= srcPts[0].x + srcPts[0].y + tolerance) {
+            rotate(srcPts.begin(), top, srcPts.end());
         }
     } else if (papers_width != papers_height) {
         const double firstPair = norm(srcPts[0] - srcPts[1]) + norm(srcPts[2] - srcPts[3]);
@@ -142,5 +122,6 @@ PerspectiveResult a4_perspective_transform(const Mat& img, std::string color, in
     Mat warped;
     warpPerspective(img, warped, M, Size(papers_width, papers_height));
 
-    return {warped,srcPts};
+    srcPts_return.assign(srcPts.begin(), srcPts.end());
+    return {warped,srcPts_return};
 }
