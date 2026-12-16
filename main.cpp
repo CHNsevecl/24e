@@ -2,6 +2,8 @@
 #include "board_analyse.hpp"
 #include "uart.hpp"
 #include <charconv>
+#include <poll.h>
+#include <unistd.h>
 #include <string_view>
 #include <opencv4/opencv2/opencv.hpp>
 
@@ -86,17 +88,22 @@ static void saveScan(const Mat& warped, const PerspectiveResult& board) {
 }
 
 static PerspectiveResult locateBoard(const Mat& paper, bool blue) {
-    Mat input = paper;
-    if (blue) {
-        // 黑线边缘也会带蓝色，按当前纸面亮度分离网格，保留原图供棋子识别。
-        Mat hsv, brightness;
-        cvtColor(paper, hsv, COLOR_BGR2HSV);
-        extractChannel(hsv, brightness, 2);
-        threshold(brightness, brightness, 0, 255, THRESH_BINARY | THRESH_OTSU);
-        input.release();
-        cvtColor(brightness, input, COLOR_GRAY2BGR);
+    // 两种纸面都按当前亮度分离黑线，避免阴影并入网格；棋子仍在原彩色图上定位。
+    Mat hsv, brightness, binary, input;
+    cvtColor(paper, hsv, COLOR_BGR2HSV);
+    extractChannel(hsv, brightness, 2);
+    double cutoff = 0;
+    auto detect = [&](double value, int flags = THRESH_BINARY) {
+        cutoff = threshold(brightness, binary, value, 255, flags);
+        cvtColor(binary, input, COLOR_GRAY2BGR);
+        return a4_perspective_transform(input, "black", chessboard_width, chessboard_height);
+    };
+    auto board = detect(0, THRESH_BINARY | THRESH_OTSU);
+    // 纸面较亮时，细线经过缩放后可能高于 Otsu 阈值。
+    if (!blue && board.warped.empty() && cutoff < 180) {
+        board = detect(min(180.0, cutoff + 20));
+        if (board.warped.empty() && cutoff < 180) board = detect(180);
     }
-    auto board = a4_perspective_transform(input, "black", chessboard_width, chessboard_height);
     if (blue && !board.srcPts.empty()) {
         // 菱形棋盘按上、右、下、左排序，格号沿用校正后的行优先顺序。
         auto& pts = board.srcPts;
@@ -107,12 +114,30 @@ static PerspectiveResult locateBoard(const Mat& paper, bool blue) {
 }
 
 // 一次请求只处理一帧，客户端读完结果文件后才请求下一帧。
-static int watchCamera() {
+static int watchCamera(bool preview) {
     auto cap = openCamera();
     if (!cap.isOpened()) return 1;
     string request;
-    while (getline(cin, request)) {
-        Mat frame;
+    Mat frame, display;
+    while (true) {
+        if (preview) {
+            if (!cap.read(frame)) return 1;
+            resize(frame, display, Size(800, 450), 0, 0, INTER_LINEAR);
+            imshow("Origin", display);
+            int key = waitKey(1);
+            if (key == 27 || getWindowProperty("Origin", WND_PROP_VISIBLE) < 1) {
+                destroyAllWindows();
+                preview = false;
+            }
+            // 预览每帧刷新，只有 Python 发出请求时才运行棋盘检测。
+            pollfd input{STDIN_FILENO, POLLIN, 0};
+            if (poll(&input, 1, 0) == 0) continue;
+        }
+        if (!getline(cin, request)) break;
+        if (request == "origin") {
+            preview = true;
+            continue;
+        }
         if (!cap.read(frame)) return 1;
         const bool blue = request == "blue";
         auto paper = a4_perspective_transform(frame, blue ? "blue" : "green");
@@ -160,7 +185,8 @@ static int sendMove(int argc, char** argv) {
 }
 
 int main(int argc, char** argv) try {
-    if (argc == 2 && string(argv[1]) == "--watch") return watchCamera();
+    if (argc >= 2 && string(argv[1]) == "--watch")
+        return watchCamera(argc == 3 && string(argv[2]) == "--origin");
     if (argc > 1 && string(argv[1]) == "--uart") return sendMove(argc, argv);
     const bool scan = argc > 1 && string(argv[1]) == "--scan";
     const bool blue = scan && argc > 2 && string(argv[2]) == "--blue";
